@@ -1,1 +1,54 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
+
+@theme {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --color-canvas: #f6f7f6;
+  --color-ink: #101815;
+  --color-muted: #5f6b65;
+  --color-line: #e5e8e6;
+  --color-brand: #143a2c;
+  --color-brand-dark: #0b261c;
+  --color-night: #0d1f18;
+  --color-leaf: #0f7a52;
+  --color-leaf-soft: #e9f4ee;
+  --color-brass: #c08a3e;
+  --color-brass-soft: #faf3e6;
+  --color-bloom: #b03a63;
+  --color-warn: #85560f;
+  --color-warn-soft: #faf1e0;
+  --color-danger: #ab2b22;
+  --color-danger-soft: #fbeeec;
+  --shadow-panel: 0 1px 2px rgb(16 24 21 / 0.04), 0 4px 16px -6px rgb(16 24 21 / 0.06);
+  --shadow-control: 0 1px 2px rgb(16 24 21 / 0.06);
+  --shadow-float: 0 12px 40px -8px rgb(16 24 21 / 0.22), 0 2px 8px rgb(16 24 21 / 0.08);
+}
+
+@layer base {
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    letter-spacing: -0.006em;
+    -webkit-font-smoothing: antialiased;
+  }
+  dd, td, .figure { font-variant-numeric: tabular-nums; }
+  button:not(:disabled), select, summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+  .on-dark :focus-visible { outline-color: #fff; }
+  dialog::backdrop { background: rgb(13 31 24 / 0.4); backdrop-filter: blur(3px); }
+  dialog[open] { animation: dialog-in 160ms ease-out; }
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
+
+/* Only the receipt goes on paper */
+@media print {
+  @page { margin: 15mm; size: portrait; }
+  body { background: #fff; }
+}

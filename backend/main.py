@@ -7,6 +7,10 @@ import models
 from database import engine, get_db
 import datetime
 import calendar
+from orders import router as orders_router
+from services import (
+    TRANSFER_CATEGORY, find_customer, find_transfer_pair, record_customer_sale, transaction_to_dict, utc_now,
+)
 
 # Create database tables if they don't exist
 models.Base.metadata.create_all(bind=engine)
@@ -24,6 +28,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(orders_router)
 
 # --- VALID ACCOUNT NAMES ---
 VALID_ACCOUNTS = ['Cash in Hand', 'Bank Account', 'COD Pending']
@@ -117,11 +123,6 @@ class OrderRecord(BaseModel):
     gender: str | None = None
     amount: float
 
-# --- Helper: UTC now (L-5) ---
-def utc_now():
-    return datetime.datetime.now(datetime.UTC)
-
-
 @app.get("/")
 def read_root():
     return {"status": "success", "message": "API is running smoothly!"}
@@ -140,7 +141,7 @@ def create_transaction(transaction: TransactionCreate, db: Session = Depends(get
     db.commit()          
     db.refresh(new_tx)   
     
-    return {"status": "success", "data": new_tx}
+    return {"status": "success", "data": transaction_to_dict(new_tx)}
 
 # 2. Update transaction amount (Sales & Orders Ledger eke edit karanna)
 @app.put("/api/transactions/{transaction_id}")
@@ -149,10 +150,17 @@ def update_transaction(transaction_id: int, transaction: TransactionUpdate, db: 
     if not db_tx:
         raise HTTPException(status_code=404, detail="Transaction not found")
     
+    # A transfer is two rows: change both, or the account balances stop matching
+    if db_tx.category == TRANSFER_CATEGORY:
+        paired = find_transfer_pair(db, db_tx)
+        if not paired:
+            raise HTTPException(status_code=409, detail="The other half of this transfer was not found, so it can't be edited")
+        paired.amount = transaction.amount
+
     db_tx.amount = transaction.amount
     db.commit()
     db.refresh(db_tx)
-    return {"status": "success", "data": db_tx}
+    return {"status": "success", "data": transaction_to_dict(db_tx)}
 
 # 3. M-1: Pagination added (skip/limit query params)
 @app.get("/api/transactions")
@@ -165,7 +173,7 @@ def get_transactions(
     if limit > 0:
         query = query.offset(skip).limit(limit)
     transactions = query.all()
-    return {"status": "success", "data": transactions}
+    return {"status": "success", "data": [transaction_to_dict(tx) for tx in transactions]}
 
 # 4. Transfer between accounts - creates debit + credit pair
 @app.post("/api/transfer")
@@ -215,7 +223,7 @@ def create_transfer(transfer: TransferCreate, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Transfer failed: {str(e)}")
 
-    return {"status": "success", "data": {"debit": debit_tx, "credit": credit_tx}}
+    return {"status": "success", "data": {"debit": transaction_to_dict(debit_tx), "credit": transaction_to_dict(credit_tx)}}
 
 # H-7: Delete transaction — also deletes paired transfer if applicable
 @app.delete("/api/transactions/{transaction_id}")
@@ -227,15 +235,7 @@ def delete_transaction(transaction_id: int, db: Session = Depends(get_db)):
 
     # H-7: If this is an Account Transfer, find and delete the paired transaction
     if transaction.category == 'Account Transfer':
-        paired_type = 'Income' if transaction.type == 'Expense' else 'Expense'
-        paired = db.query(models.Transaction).filter(
-            models.Transaction.category == 'Account Transfer',
-            models.Transaction.description == transaction.description,
-            models.Transaction.date == transaction.date,
-            models.Transaction.amount == transaction.amount,
-            models.Transaction.type == paired_type,
-            models.Transaction.id != transaction.id
-        ).first()
+        paired = find_transfer_pair(db, transaction)
         if paired:
             db.delete(paired)
     
@@ -252,12 +252,12 @@ def get_customers(db: Session = Depends(get_db)):
 
 @app.post("/api/customers")
 def create_customer(customer: CustomerCreate, db: Session = Depends(get_db)):
-    # M-7: Strip whitespace before ilike check
+    # M-7: Strip whitespace before the duplicate check
     clean_name = customer.name.strip() if customer.name else ""
     if not clean_name:
         raise HTTPException(status_code=400, detail="Customer name cannot be empty")
     
-    existing = db.query(models.Customer).filter(models.Customer.name.ilike(clean_name)).first()
+    existing = find_customer(db, clean_name)
     if existing:
         raise HTTPException(status_code=400, detail="A customer with this name already exists")
     
@@ -285,12 +285,9 @@ def update_customer(customer_id: int, customer_data: CustomerUpdate, db: Session
     update_data = customer_data.model_dump(exclude_unset=True)
         
     if "name" in update_data and update_data["name"] is not None:
-        # M-7: Strip whitespace before ilike check
+        # M-7: Strip whitespace before the duplicate check
         clean_name = update_data["name"].strip()
-        existing = db.query(models.Customer).filter(
-            models.Customer.name.ilike(clean_name),
-            models.Customer.id != customer_id
-        ).first()
+        existing = find_customer(db, clean_name, exclude_id=customer_id)
         if existing:
             raise HTTPException(status_code=400, detail="A customer with this name already exists")
         customer.name = clean_name
@@ -330,51 +327,8 @@ def record_customer_order(order: OrderRecord, db: Session = Depends(get_db)):
     if not cust_name:
         raise HTTPException(status_code=400, detail="Customer name cannot be empty")
 
-    # Look up customer case-insensitively
-    customer = db.query(models.Customer).filter(
-        models.Customer.name.ilike(cust_name)
-    ).first()
-    
-    # M-6: Use UTC date consistently (was datetime.date.today() which uses local time)
-    today_str = utc_now().strftime('%Y-%m-%d')
-    
-    # Helper to strip helper strings safely
-    def clean_str(s: str | None) -> str | None:
-        if s is None:
-            return None
-        trimmed = s.strip()
-        return trimmed if trimmed else None
-
-    addr1 = clean_str(order.address_line1)
-    addr2 = clean_str(order.address_line2)
-    city_val = clean_str(order.city)
-    gender_val = clean_str(order.gender)
-
-    if customer:
-        customer.total_orders += 1
-        customer.total_spent += order.amount
-        customer.last_order = today_str
-        if addr1:
-            customer.address_line1 = addr1
-        if addr2:
-            customer.address_line2 = addr2
-        if city_val:
-            customer.city = city_val
-        if gender_val:
-            customer.gender = gender_val
-    else:
-        customer = models.Customer(
-            name=cust_name,
-            address_line1=addr1,
-            address_line2=addr2,
-            city=city_val,
-            gender=gender_val or 'Other',
-            total_orders=1,
-            total_spent=order.amount,
-            last_order=today_str
-        )
-        db.add(customer)
-        
+    customer = record_customer_sale(db, cust_name, order.amount, order.address_line1,
+                                    order.address_line2, order.city, order.gender)
     db.commit()
     db.refresh(customer)
     return {"status": "success", "data": customer}
