@@ -1,7 +1,0 @@
-/* Custom styles and print utilities for Blooming Barrels */
-
-@media print {
-  body {
-    background-color: white !important;
-  }
-}

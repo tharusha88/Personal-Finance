@@ -31,3 +31,7 @@ lerna-debug.log*
 *.njsproj
 *.sln
 *.sw?
+# graphify working files, rebuilt on each computer
+graphify-out/cache/
+graphify-out/manifest.json
+graphify-out/.graphify_*
